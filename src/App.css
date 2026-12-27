@@ -1832,6 +1832,32 @@
 
 .editor-pgn-load-btn:not(:disabled):hover { opacity: 0.85; }
 
+.editor-pgn-upload-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.editor-prune {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.editor-prune-info {
+  font-size: 0.8rem;
+  color: #aaa;
+}
+
+.editor-prune-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: #ccc;
+}
+
+.editor-prune-slider input[type='range'] {
+  width: 100%;
+  accent-color: #7c83fd;
+}
+
 .editor-pgn-error {
   margin: 0;
   font-size: 0.82rem;

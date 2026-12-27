@@ -7,6 +7,7 @@ import {
   type CustomOpening,
 } from '../customOpenings'
 import { parsePgnToDb, extractPgnName } from '../pgn'
+import { parseTree, countByLength, prune, toPgn, type PgnNode, type LengthCounts } from '../pgnTree'
 import type { Opening } from '../data/lichess'
 import type { TheoryDB, Side } from '../types'
 
@@ -97,6 +98,21 @@ function retag(db: TheoryDB, name: string): TheoryDB {
   return out
 }
 
+/** A PGN read but not yet loaded: the user picks a minimum line length first. */
+interface PgnReview {
+  name: string
+  tree: PgnNode
+  counts: LengthCounts
+  shortest: number
+  longest: number
+}
+
+function sumFrom(counts: number[], from: number): number {
+  let total = 0
+  for (let n = from; n < counts.length; n++) total += counts[n]
+  return total
+}
+
 // ── props ─────────────────────────────────────────────────────────────────────
 
 interface Props {
@@ -127,6 +143,8 @@ export function Editor({ side, onSetSide, onBack, onTrain, initialOpening, openi
   const [pgnText, setPgnText]   = useState('')
   const [pgnError, setPgnError] = useState('')
   const [pgnBusy, setPgnBusy]   = useState(false)
+  const [pgnReview, setPgnReview] = useState<PgnReview | null>(null)
+  const [minLength, setMinLength] = useState(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Click-to-move selection
@@ -345,24 +363,61 @@ export function Editor({ side, onSetSide, onBack, onTrain, initialOpening, openi
     setImportSearch('')
   }
 
-  function handleLoadPgn() {
-    const trimmed = pgnText.trim()
+  function resetPgnImport(text = '') {
+    setPgnText(text)
+    setPgnError('')
+    setPgnReview(null)
+  }
+
+  /** Read the PGN and offer to prune it, or load it directly if there's nothing to prune. */
+  function reviewPgn(text: string) {
+    const trimmed = text.trim()
     if (!trimmed) { setPgnError('Paste or upload a PGN first.'); return }
     setPgnError('')
+    const varName = extractPgnName(trimmed) || name
+    let tree: PgnNode
+    try {
+      tree = parseTree(trimmed)
+    } catch {
+      // Malformed variations: parsePgnToDb is lenient, let it salvage what it can.
+      importPgn(varName, () => trimmed)
+      return
+    }
+    const counts = countByLength(tree)
+    const shortest = counts.lines.findIndex((n) => n > 0)
+    const longest = counts.lines.length - 1
+    if (shortest === longest || shortest < 0) {
+      importPgn(varName, () => toPgn(tree))
+      return
+    }
+    setMinLength(shortest)
+    setPgnReview({ name: varName, tree, counts, shortest, longest })
+  }
+
+  function handleImportReviewed() {
+    if (!pgnReview) return
+    const { name: varName, tree } = pgnReview
+    importPgn(varName, () => {
+      prune(tree, minLength)
+      return toPgn(tree)
+    })
+  }
+
+  function importPgn(varName: string, getPgn: () => string) {
     setPgnBusy(true)
     // Yield once so the "Parsing…" state paints before the (blocking) parse of
     // a potentially multi-MB PGN.
     setTimeout(() => {
       try {
-        const detected = extractPgnName(trimmed)
-        const varName = detected || name
-        const newDb = parsePgnToDb(trimmed, varName)
+        const pgn = getPgn()
+        const newDb = parsePgnToDb(pgn, varName)
         if (Object.keys(newDb).length === 0) {
           setPgnError('No valid moves found in the PGN.')
+          setPgnReview(null)
           return
         }
-        loadFromPgn(varName, trimmed, newDb)
-        setPgnText('')
+        loadFromPgn(varName, pgn, newDb)
+        resetPgnImport()
       } finally {
         setPgnBusy(false)
       }
@@ -374,9 +429,9 @@ export function Editor({ side, onSetSide, onBack, onTrain, initialOpening, openi
     if (!file) return
     const reader = new FileReader()
     reader.onload = (ev) => {
-      const text = ev.target?.result as string
-      setPgnText(text ?? '')
-      setPgnError('')
+      const text = (ev.target?.result as string) ?? ''
+      resetPgnImport(text)
+      reviewPgn(text)
     }
     reader.readAsText(file)
     e.target.value = ''
@@ -463,7 +518,7 @@ export function Editor({ side, onSetSide, onBack, onTrain, initialOpening, openi
         <button
           className={`editor-icon-btn${importOpen ? ' active' : ''}`}
           title="Import from existing opening"
-          onClick={() => { setImportOpen((v) => !v); setImportSearch(''); setPgnText(''); setPgnError('') }}
+          onClick={() => { setImportOpen((v) => !v); setImportSearch(''); resetPgnImport() }}
         >⤵ Import</button>
         <button
           className="editor-icon-btn"
@@ -527,7 +582,8 @@ export function Editor({ side, onSetSide, onBack, onTrain, initialOpening, openi
                 className="editor-pgn-textarea"
                 placeholder="Paste PGN here…"
                 value={pgnText}
-                onChange={(e) => { setPgnText(e.target.value); setPgnError('') }}
+                onChange={(e) => resetPgnImport(e.target.value)}
+                disabled={pgnBusy}
                 spellCheck={false}
               />
               <div className="editor-pgn-actions">
@@ -540,15 +596,53 @@ export function Editor({ side, onSetSide, onBack, onTrain, initialOpening, openi
                 />
                 <button
                   className="editor-pgn-upload-btn"
+                  disabled={pgnBusy}
                   onClick={() => fileInputRef.current?.click()}
                 >Upload .pgn</button>
-                <button
-                  className="editor-pgn-load-btn"
-                  disabled={!pgnText.trim() || pgnBusy}
-                  onClick={handleLoadPgn}
-                >{pgnBusy ? 'Parsing…' : 'Load'}</button>
+                {!pgnReview && (
+                  <button
+                    className="editor-pgn-load-btn"
+                    disabled={!pgnText.trim() || pgnBusy}
+                    onClick={() => reviewPgn(pgnText)}
+                  >{pgnBusy ? 'Parsing…' : 'Load'}</button>
+                )}
               </div>
-              {pgnBusy && <p className="editor-import-hint">Parsing a large PGN can take a few seconds…</p>}
+              {pgnReview && (
+                <div className="editor-prune">
+                  <div className="editor-prune-info">
+                    <strong>{pgnReview.name}</strong>
+                    {' — '}{sumFrom(pgnReview.counts.lines, 0).toLocaleString()} lines,{' '}
+                    {sumFrom(pgnReview.counts.moves, 0).toLocaleString()} moves,{' '}
+                    {pgnReview.shortest} to {pgnReview.longest} moves deep
+                  </div>
+                  <label className="editor-prune-slider">
+                    <span>Minimum line length: <strong>{minLength}</strong></span>
+                    <input
+                      type="range"
+                      min={pgnReview.shortest}
+                      max={pgnReview.longest}
+                      value={minLength}
+                      disabled={pgnBusy}
+                      onChange={(e) => setMinLength(Number(e.target.value))}
+                    />
+                  </label>
+                  <div className="editor-prune-info">
+                    {minLength === pgnReview.shortest ? 'Keeping everything' : (
+                      <>
+                        Keeping {sumFrom(pgnReview.counts.lines, minLength).toLocaleString()} lines,{' '}
+                        {sumFrom(pgnReview.counts.moves, minLength).toLocaleString()} moves. Replies
+                        found only in shorter lines are dropped.
+                      </>
+                    )}
+                  </div>
+                  <button
+                    className="editor-pgn-load-btn"
+                    disabled={pgnBusy}
+                    onClick={handleImportReviewed}
+                  >{pgnBusy ? 'Parsing…' : 'Import'}</button>
+                </div>
+              )}
+              {pgnBusy && <p className="editor-import-hint">Parsing a large PGN can take a while…</p>}
               {pgnError && <p className="editor-pgn-error">{pgnError}</p>}
             </>
           )}
